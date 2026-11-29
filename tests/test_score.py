@@ -201,6 +201,34 @@ def test_furigana_fields(env):
     assert (f["i1sort_target_furigana"], f["i1sort_cloze_body_furigana"]) == ("転生[てんせい]", "転生[てんせい]")
 
 
+
+def test_target_shows_the_sentence_spelling(env):
+    """The entry is the word (玉, 球 and 弾 are one JMdict entry); the card shows the spelling
+    the sentence uses, with its reading and its own frequency rank."""
+    import math
+
+    from i1sort.apply import field_values
+
+    cfg, parser = env
+    ks = known_from(parser, BASE)
+    texts = ["私は毎日学校で弾を見る", "私は毎日学校に速く行った", "私は毎日学校でうるさい"]
+    dp = Planner(cfg, parser, ks).plan_deck("D", *deck(texts))
+    p = by_text(dp)["私は毎日学校で弾を見る"]
+    assert p.target.headword == "玉"
+    f = field_values(p)
+    assert (f["i1sort_target"], f["i1sort_target_furigana"], f["i1sort_target_reading_only"]) == ("弾", "弾[たま]", "たま")
+    assert p.target_frequency == str(math.floor(parser.db.freq_rank("弾", "たま")))
+    assert field_values(by_text(dp)["私は毎日学校に速く行った"])["i1sort_target"] == "速い"  # not 早い
+    from types import SimpleNamespace as W
+
+    pl = Planner(cfg, parser, ks)
+    seq = lambda t: parser.db.forms_by_term(t)[0].seq  # noqa: E731
+    assert pl.target_word(W(seq=seq("精一杯"), lemma="精いっぱい", headword="精一杯")) == "精一杯"  # fewer kanji
+    assert pl.target_word(W(seq=seq("引っ掛かる"), lemma="引っかかる", headword="引っ掛かる")) == "引っ掛かる"
+    p = by_text(dp)["私は毎日学校でうるさい"]  # written in kana: the kanji headword
+    assert (field_values(p)["i1sort_target"], p.target_reading) == ("煩い", "うるさい")
+    assert p.target_frequency == str(math.floor(parser.db.freq_rank("煩い", "うるさい")))  # kana counts go to 煩い
+
 def test_furigana_alignment():
     from i1sort.textutil import furigana
 

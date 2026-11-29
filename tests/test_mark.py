@@ -151,6 +151,32 @@ def test_fields_per_deck(tmp_path):
     assert exact.word_field == BODY and exact.words == {"屈し": [17]}
 
 
+
+def test_known_deck_keeps_the_reading(tmp_path):
+    """i1sort_target shows the sentence's spelling (弾 could be だん): the known deck saves the reading."""
+    cfg, files = make_cfg(tmp_path)
+    files["known"].write_text("玉\n見張る\n", encoding="utf-8")  # 玉: from a run that showed the headword
+    a = FakeAnki()
+    for nid, word, rd in ((1, "弾", "たま"), (2, "玉", "たま"), (3, "見張る", "")):
+        a.notes[nid] = {"noteId": nid, "tags": [], "cards": [10 + nid],
+                        "fields": {"i1sort_target": {"value": word}, "i1sort_target_reading_only": {"value": rd}}}
+        a.cards[10 + nid] = {"cardId": 10 + nid, "note": nid, "deck": KNOWN, "due": 1, "queue": 0, "type": 0}
+    known = next(m for m in mark.read(cfg, a, log=lambda m: None) if m.kind == "known")
+    assert known.new_words == ["弾\tたま"]  # 玉 is in the file already, without a reading; 見張る has no reading on its card
+    assert "弾【たま】" in mark.summary([known], cfg)
+    mark.append_words(known)
+    assert files["known"].read_text(encoding="utf-8") == "玉\n見張る\n弾\tたま\n"
+    if not cfg.resolve(cfg["dictionaries"]["jmdict"]).exists():
+        pytest.skip("JMdict not available")
+    from i1sort.parse.pipeline import Parser
+
+    ks = KnownBuilder(cfg, None, log=lambda m: None).build(use_anki=False)
+    parser = Parser(cfg, use_cache=False)
+    tama = {f.seq for f in parser.db.forms_by_term("弾") if f.reading == "たま"}
+    dan = {f.seq for f in parser.db.forms_by_term("弾") if f.reading == "だん"}
+    keys = set(ks.words)
+    assert {f"j{s}" for s in tama} <= keys and not ({f"j{s}" for s in dan} & keys)
+
 def test_apply_and_restore(setup, tmp_path):
     cfg, a, files = setup
     known_file, exact_file, ignore_file = files["known"], files["exact"], files["ignored"]

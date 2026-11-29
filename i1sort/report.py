@@ -21,8 +21,9 @@ def _row(p: CardPlan) -> dict:
         "deck": p.deck,
         "decision": p.decision,
         "U": p.u if p.decision not in ("junk",) else "",
-        "target": _word(p.target) if p.target else "",
-        "target_reading": p.target.reading if p.target and any("\u3400" <= c <= "\u9fff" for c in _word(p.target)) else "",
+        "target": (p.target_word or _word(p.target)) if p.target else "",
+        "target_reading": (p.target_reading or p.target.reading)
+        if p.target and any("\u3400" <= c <= "\u9fff" for c in (p.target_word or _word(p.target))) else "",
         "priority": p.priority if p.decision in ("i1", "same-target", "not-ready") else "",
         "quality": p.quality if p.decision != "junk" else "",
         "unknown": " ".join(_word(w) for w in p.unknown),

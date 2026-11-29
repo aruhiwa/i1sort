@@ -57,7 +57,8 @@ class CardPlan:
     decision: str = ""
     reason: str = ""
     target: Word | None = None
-    target_reading: str = ""  # kana reading of the target's dictionary form (i1sort_target)
+    target_word: str = ""  # the target as i1sort_target shows it: the sentence's spelling, dictionary form
+    target_reading: str = ""  # kana reading of target_word
     readings: dict[int, str | None] | None = None  # id(word) → reading in the line (furigana fields)
     priority: float = 0.0
     quality: float = 0.0
@@ -203,8 +204,9 @@ class Planner:
 
         for p in plans:
             if p.target is not None:
-                p.target_reading = self.target_reading(p.target)
-                p.target_frequency = self.target_frequency(p.target, p.target_reading, prio)
+                p.target_word = self.target_word(p.target)
+                p.target_reading = self.target_reading(p.target, p.target_word)
+                p.target_frequency = self.target_frequency(p.target, p.target_word, p.target_reading, prio)
             p.readings = word_readings(p.res.words, fix=self._common_reading)
 
         # 6. new positions
@@ -221,22 +223,45 @@ class Planner:
             return reading
         return max(rows, key=lambda r: (r.common, not r.rare, r.score)).reading
 
-    def target_frequency(self, w: Word, reading: str, prio: WordPriority) -> str:
-        """Harmonic frequency rank of the target as i1sort_target shows it (headword + reading),
-        like Yomitan's {frequency-harmonic-rank}; else the entry's best rank; "" if unranked."""
+    def target_word(self, w: Word) -> str:
+        """The target as i1sort_target shows it: the entry's headword, unless the sentence's
+        spelling (dictionary form, listed by JMdict for the entry) has a kanji the headword
+        lacks: 弾 (not 玉, the headword of its entry), 速く → 速い (not 早い), ご苦労様 (not
+        ご苦労さま). The same kanji with fewer of them (引っかかる, 精いっぱい) or kana
+        (わかる, ハガキ) gets the headword (引っ掛かる, 精一杯, 分かる, 葉書), so the card never
+        shows fewer kanji than the headword. The entry stays the word's identity (key, known
+        words, definition); this is only the spelling shown on the card."""
+        head = w.headword or w.lemma
+        if w.seq is None or w.lemma == head:
+            return head
+        if not {c for c in w.lemma if has_kanji(c)} - set(head):
+            return head
+        if any(r.term == w.lemma for r in self.parser.db.forms_of_entry(w.seq)):
+            return w.lemma
+        return head
+
+    def target_frequency(self, w: Word, word: str, reading: str, prio: WordPriority) -> str:
+        """Harmonic frequency rank of the target as i1sort_target shows it (spelling + reading),
+        like Yomitan's {frequency-harmonic-rank}; else the entry's best rank; "" if unranked.
+        A kana spelling takes the headword's rank: kana counts mix homophones (いく: 行く and
+        逝く), so the dictionary build gives them only to the kanji spelling of words usually
+        written in kana, whose rank then counts the kana."""
         import math
 
-        r = self.parser.db.freq_rank(w.headword or w.lemma, reading) if reading else None
+        spelling = word
+        if is_kana(word) and has_kanji(w.headword or ""):
+            spelling, reading = w.headword, kata_to_hira(reading)  # ウルサイ → 煩い【うるさい】
+        r = self.parser.db.freq_rank(spelling, reading) if reading else None
         if r is None:
             r = prio.global_rank(w.key)
         return str(math.floor(r)) if r else ""
 
-    def target_reading(self, w: Word) -> str:
-        """The reading of the word as i1sort_target shows it (JMdict headword, else lemma): the
-        headword's JMdict reading that agrees with the tokenizer's when JMdict marks it common
-        (今日: きょう or こんにち), else the headword's most common reading (転生 is てんせい,
+    def target_reading(self, w: Word, word: str = "") -> str:
+        """The reading of the word as i1sort_target shows it (``word``, else the headword): that
+        spelling's JMdict reading that agrees with the tokenizer's when JMdict marks it common
+        (今日: きょう or こんにち), else the spelling's most common reading (転生 is てんせい,
         not Sudachi's てんしょう)."""
-        word = w.headword or w.lemma
+        word = word or w.headword or w.lemma
         if is_kana(word):
             return word
         if w.seq is not None:

@@ -146,7 +146,7 @@ def field_values(p) -> dict[str, str]:
     span = _cloze_span(p) if p.res is not None else None
     a, b = span or (len(raw), len(raw))
     t = p.target
-    word = (t.headword or t.lemma) if t is not None else ""
+    word = (getattr(p, "target_word", "") or t.headword or t.lemma) if t is not None else ""
     reading = (getattr(p, "target_reading", "") or getattr(t, "reading", "")) if t is not None else ""
     readings = (getattr(p, "readings", None) or fg.word_readings(p.res.words)) if p.res is not None else {}
     spans = fg.ruby_spans(raw, p.res.words, readings) if p.res is not None else []
@@ -183,7 +183,8 @@ def definition_change(p, definitions):
     t = p.target
     want = ""
     if t is not None and p.decision in ("i1", "same-target"):
-        want = definitions.html(getattr(t, "seq", None), t.headword or t.lemma, getattr(p, "target_reading", ""))
+        want = definitions.html(getattr(t, "seq", None), getattr(p, "target_word", "") or t.headword or t.lemma,
+                                getattr(p, "target_reading", ""))
     if cur == want:
         return None
     if not cur.strip():

@@ -252,8 +252,10 @@ class KnownBuilder:
             return
         n = 0
         text = path.read_text(encoding="utf-8-sig") if path.exists() else ""
-        rows = list(_rows(text)) + [[w] for w in extra]
+        rows = list(_rows(text)) + [w.split("\t") for w in extra]
         for row in rows:
+            if len(row) == 1 and "\t" in row[0]:
+                row = row[0].split("\t")  # a tab line in a file read as comma-separated
             word = row[0].strip()
             if not word or word.startswith("#") or not has_japanese(word):
                 continue
@@ -294,12 +296,12 @@ class KnownBuilder:
             self.from_file(ks, path, f"file:{f}", extra=sorted(mark.pending_for(pend, path)))
         for f in as_list(self.kc.get("exact_files")):
             path = self.cfg.resolve(f)
-            words = load_wordlist(path) | mark.pending_for(pend, path)
+            words = load_wordlist(path) | {mark.word_of(w) for w in mark.pending_for(pend, path)}
             ks.exact |= words
             ks.stats[f"exact:{f}"] = {"words": len(words)}
             self.log(f"  exact:{f}: {len(words)} words (exact text match)")
         for f in as_list(self.cfg["filters"].get("ignore_files")):
-            ks.ignored |= mark.pending_for(pend, self.cfg.resolve(f))
+            ks.ignored |= {mark.word_of(w) for w in mark.pending_for(pend, self.cfg.resolve(f))}
         return ks
 
 
@@ -308,7 +310,7 @@ def _rows(text: str) -> Iterable[list[str]]:
     delim = "\t" if "\t" in sample else ("," if "," in sample else None)
     if delim is None:
         for line in text.splitlines():
-            yield [line]
+            yield line.split("\t")  # a mark line appended past the first 2000 characters
         return
     yield from csv.reader(io.StringIO(text), delimiter=delim)
 

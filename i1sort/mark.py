@@ -7,7 +7,10 @@ learn, move the card to one of the decks in ``[mark_decks]`` (``known``, ``exact
 so every conjugation counts), ``exact_field`` and ``ignored_field`` (default
 ``i1sort_cloze_body``, the word as written in the sentence: these decks are for words i1sort
 matched to the wrong dictionary entry, names and made-up words, so the dictionary form would
-be the wrong word). A reading written into the field (炙(あぶ)る) is dropped. ``apply`` appends new words to the deck's file
+be the wrong word). A reading written into the field (炙(あぶ)る) is dropped. The known deck
+adds the reading from ``i1sort_target_reading_only`` to a word with kanji, as a second column
+(弾<tab>たま): i1sort_target shows the sentence's spelling, and 弾 alone could also be だん.
+``apply`` appends new words to the deck's file
 (``known_file``, ``exact_file``, ``ignored_file``), so they stay after you delete the cards,
 and suspends the cards (tagged ``<prefix>::suspended``, so ``restore`` can put them back).
 
@@ -37,16 +40,17 @@ class MarkDeck:
     deck: str
     file: Path
     word_field: str = "i1sort_target"  # the field the word is read from
-    words: dict[str, list[int]] = field(default_factory=dict)  # word → card ids
+    words: dict[str, list[int]] = field(default_factory=dict)  # line (word, or word<tab>reading) → card ids
     cards: list[dict] = field(default_factory=list)  # cardId, note, due, queue, type
     tags: dict[int, list[str]] = field(default_factory=dict)  # note id → tags
     no_word: list[int] = field(default_factory=list)  # card ids with an empty field
     no_field: list[int] = field(default_factory=list)  # card ids whose note type lacks the field
-    in_file: set[str] = field(default_factory=set)
+    in_file: set[str] = field(default_factory=set)  # lines already in the file (word, or word<tab>reading)
 
     @property
     def new_words(self) -> list[str]:
-        return [w for w in self.words if w not in self.in_file]
+        """Lines to add: not in the file, and the word not there without a reading either."""
+        return [w for w in self.words if w not in self.in_file and word_of(w) not in self.in_file]
 
     @property
     def marked_cards(self) -> list[dict]:
@@ -65,6 +69,33 @@ def file_for(cfg: Config, kind: str) -> Path | None:
 
 def _key(p: Path) -> Path:
     return p.resolve()
+
+
+def word_of(line: str) -> str:
+    """The word of a mark line (弾<tab>たま → 弾)."""
+    return line.split("\t", 1)[0]
+
+
+def show(line: str) -> str:
+    w, _, rd = line.partition("\t")
+    return f"{w}【{rd}】" if rd else w
+
+
+def _file_lines(path: Path) -> set[str]:
+    """A word file's lines as mark lines: the word, with a kana reading if the line has one."""
+    from .textutil import is_kana
+
+    out: set[str] = set()
+    if not path.exists():
+        return out
+    for line in path.read_text(encoding="utf-8-sig").splitlines():
+        line = line.split("#", 1)[0].strip()
+        if not line:
+            continue
+        cols = [c.strip() for c in re.split(r"[\t,]", line)]
+        rd = cols[1] if len(cols) > 1 and cols[1] and is_kana(cols[1]) else ""
+        out.add(f"{cols[0]}\t{rd}" if rd else cols[0])
+    return out
 
 
 def pending(marks: list[MarkDeck]) -> dict[Path, set[str]]:
@@ -103,6 +134,7 @@ def exclude_query(cfg: Config) -> str:
 
 
 DEFAULT_FIELDS = {"known": "i1sort_target", "exact": "i1sort_cloze_body", "ignored": "i1sort_cloze_body"}
+READING_FIELD = "i1sort_target_reading_only"  # read with i1sort_target, so 弾 is 弾【たま】, not 弾【だん】
 _INLINE_READING = re.compile(r"[(（][ぁ-ゖァ-ヺー・]+[)）]")
 
 
@@ -119,7 +151,7 @@ def _word(value: str) -> str:
 
 def read(cfg: Config, anki, log=print) -> list[MarkDeck]:
     """The configured mark decks with their cards and words (read-only)."""
-    from .filters import load_wordlist
+    from .textutil import has_kanji, is_kana
 
     md = settings(cfg)
     out = []
@@ -132,7 +164,7 @@ def read(cfg: Config, anki, log=print) -> list[MarkDeck]:
             raise ValueError(f"[mark_decks] {kind} = {deck!r} needs a file: set [mark_decks] {kind}_file")
         m = MarkDeck(kind, deck, path, field_for(cfg, kind))
         fld = m.word_field
-        m.in_file = load_wordlist(m.file)
+        m.in_file = _file_lines(m.file)
         cids = find_cards(anki, f"deck:{quote(deck)}")
         if cids:
             m.cards = [{k: c[k] for k in ("cardId", "note", "due", "queue", "type")} for c in cards_info(anki, cids)]
@@ -148,6 +180,10 @@ def read(cfg: Config, anki, log=print) -> list[MarkDeck]:
                 if not w:
                     m.no_word.append(c["cardId"])
                     continue
+                if fld == DEFAULT_FIELDS["known"] and kind == "known" and has_kanji(w):
+                    rd = _word(f.get(READING_FIELD, {}).get("value", ""))
+                    if rd and is_kana(rd):
+                        w = f"{w}\t{rd}"
                 m.words.setdefault(w, []).append(c["cardId"])
         log(f"  mark deck {deck} ({kind}): {len(m.cards)} cards, {len(m.words)} words, "
             f"{len(m.new_words)} not yet in {m.file.name}")
@@ -175,7 +211,7 @@ def summary(marks: list[MarkDeck], cfg: Config) -> str:
     for m in marks:
         fld = m.word_field
         new = m.new_words
-        shown = "、".join(new[:12]) + ("…" if len(new) > 12 else "")
+        shown = "、".join(show(w) for w in new[:12]) + ("…" if len(new) > 12 else "")
         lines.append(f"  {m.deck}: {len(m.words)} words, {len(new)} new for {m.file.name}"
                      + (f": {shown}" if new else ""))
         where = listed_as(cfg, m.file)
