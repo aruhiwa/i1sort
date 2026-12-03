@@ -120,7 +120,8 @@ def test_deck_frequency_switch(env):
     off = Planner(cfg_off, parser, ks).plan_deck("D", cards, notes)
     p_on = {p.target.lemma: p.priority for p in on.cards if p.target}
     p_off = {p.target.lemma: p.priority for p in off.cards if p.target}
-    assert p_off["猫"] == round(off.priority.g(next(p.target.key for p in off.cards if p.target and p.target.lemma == "猫")), 4)
+    neko = next(p for p in off.cards if p.target and p.target.lemma == "猫")
+    assert p_off["猫"] == round(off.priority.g(off.priority.global_rank(neko.target, neko.target_reading)), 6)
     assert p_on["猫"] > p_off["猫"]  # 猫 appears twice in the deck: only the deck term adds to it
     assert "deck count" not in off.priority.formula()
 
@@ -204,7 +205,8 @@ def test_furigana_fields(env):
 
 def test_target_shows_the_sentence_spelling(env):
     """The entry is the word (玉, 球 and 弾 are one JMdict entry); the card shows the spelling
-    the sentence uses, with its reading and its own frequency rank."""
+    the sentence uses, with its reading; its frequency is the word's rank, the one it is
+    ordered by."""
     import math
 
     from i1sort.apply import field_values
@@ -217,7 +219,8 @@ def test_target_shows_the_sentence_spelling(env):
     assert p.target.headword == "玉"
     f = field_values(p)
     assert (f["i1sort_target"], f["i1sort_target_furigana"], f["i1sort_target_reading_only"]) == ("弾", "弾[たま]", "たま")
-    assert p.target_frequency == str(math.floor(parser.db.freq_rank("弾", "たま")))
+    assert p.target_frequency == str(math.floor(parser.db.word_rank(p.target.seq, "たま", "geometric")))
+    assert p.priority == round(dp.priority.priority(p.target, "たま"), 6)  # ordered by that rank
     assert field_values(by_text(dp)["私は毎日学校に速く行った"])["i1sort_target"] == "速い"  # not 早い
     from types import SimpleNamespace as W
 
@@ -227,7 +230,7 @@ def test_target_shows_the_sentence_spelling(env):
     assert pl.target_word(W(seq=seq("引っ掛かる"), lemma="引っかかる", headword="引っ掛かる")) == "引っ掛かる"
     p = by_text(dp)["私は毎日学校でうるさい"]  # written in kana: the kanji headword
     assert (field_values(p)["i1sort_target"], p.target_reading) == ("煩い", "うるさい")
-    assert p.target_frequency == str(math.floor(parser.db.freq_rank("煩い", "うるさい")))  # kana counts go to 煩い
+    assert p.target_frequency == str(math.floor(parser.db.word_rank(p.target.seq, "うるさい", "geometric")))
 
 def test_furigana_alignment():
     from i1sort.textutil import furigana

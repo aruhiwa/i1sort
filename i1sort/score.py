@@ -50,8 +50,8 @@ class CardPlan:
     note_cards: list[int] = field(default_factory=list)  # all of the note's cards (any deck, any state)
     fields: dict[str, str] = field(default_factory=dict)  # current values of the note's i1sort_* (and definition) fields
     definition_field: str = ""  # [sort.fields] definition: the field i1sort fills with the target's definition
-    frequency_field: str = ""  # [sort.fields] frequency: the field for the target's harmonic frequency rank
-    target_frequency: str = ""  # that rank (floor of the harmonic mean over [frequency] dictionaries)
+    frequency_field: str = ""  # [sort.fields] frequency: the field for the target's frequency rank
+    target_frequency: str = ""  # that rank (floor of the [frequency] mean over its dictionaries)
     unknown: list[Word] = field(default_factory=list)
     derived: list[tuple[Word, str]] = field(default_factory=list)  # covered via a known relative
     decision: str = ""
@@ -184,11 +184,11 @@ class Planner:
                 p.decision = "known"
             elif p.u == 1:
                 p.target = p.unknown[0]
-                p.priority = round(prio.priority(p.target.key), 4)
+                p.priority = round(prio.priority(p.target, self.shown_reading(p.target)), 6)
                 p.decision = "i1"
             else:
                 p.decision = "not-ready"
-                p.priority = round(max(prio.priority(w.key) for w in p.unknown), 4)
+                p.priority = round(max(prio.priority(w, self.shown_reading(w)) for w in p.unknown), 6)
                 p.reason = f"{p.u} unknown"
 
         # 5. one card per target word: best quality, then earliest
@@ -240,20 +240,18 @@ class Planner:
             return w.lemma
         return head
 
+    def shown_reading(self, w: Word) -> str:
+        return self.target_reading(w, self.target_word(w))
+
     def target_frequency(self, w: Word, word: str, reading: str, prio: WordPriority) -> str:
-        """Harmonic frequency rank of the target as i1sort_target shows it (spelling + reading),
-        like Yomitan's {frequency-harmonic-rank}; else the entry's best rank; "" if unranked.
-        A kana spelling takes the headword's rank: kana counts mix homophones (いく: 行く and
-        逝く), so the dictionary build gives them only to the kanji spelling of words usually
-        written in kana, whose rank then counts the kana."""
+        """The target's rank, the one its card is ordered by (WordPriority.global_rank: per
+        dictionary the entry's best spelling read as shown, then the [frequency] mean);
+        else the shown spelling's own rank (a word JMdict lacks); "" if unranked."""
         import math
 
-        spelling = word
-        if is_kana(word) and has_kanji(w.headword or ""):
-            spelling, reading = w.headword, kata_to_hira(reading)  # ウルサイ → 煩い【うるさい】
-        r = self.parser.db.freq_rank(spelling, reading) if reading else None
-        if r is None:
-            r = prio.global_rank(w.key)
+        r = prio.global_rank(w, reading)
+        if r is None and reading:
+            r = self.parser.db.freq_rank(word, kata_to_hira(reading), self.parser.db.mean)
         return str(math.floor(r)) if r else ""
 
     def target_reading(self, w: Word, word: str = "") -> str:

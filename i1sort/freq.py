@@ -1,8 +1,8 @@
 """Word frequency for prioritising new words.
 
-* Global: the average rank (harmonic mean over the configured rank-based Yomitan
-  frequency dictionaries, see dictdb.py) of the word's JMdict entry, best over its
-  spellings. Lower rank = more common.
+* Global: the word's rank (DictDB.word_rank): per [frequency] dictionary its best
+  spelling with the reading i1sort_target shows, then the [frequency] mean over the
+  dictionaries. Lower rank = more common. The frequency field shows the same number.
 * In-deck: in how many of the deck's sentences the word is counted.
 
 priority(word) = w_global * g + w_deck * d, both in [0, 1]:
@@ -17,6 +17,7 @@ from collections import Counter
 from typing import Iterable
 
 from .dictdb import DictDB
+from .parse.base import Word
 
 
 class WordPriority:
@@ -29,19 +30,13 @@ class WordPriority:
         self.rank_floor = rank_floor
         self.max_count = max(deck_counts.values(), default=1)
 
-    def global_rank(self, key: str) -> float | None:
-        if not key.startswith("j"):
+    def global_rank(self, w: Word, reading: str = "") -> float | None:
+        """``w``'s rank read ``reading`` (the reading i1sort_target shows); None if unranked."""
+        if w.seq is None or not w.key.startswith("j"):
             return None
-        seq = int(key[1:])
-        r = self.db.entry_rank(seq)
-        if r is None:
-            # some lists rank a spelling without its reading (モテる): use the best of those
-            ranks = [x for f in self.db.forms_of_entry(seq) if (x := self.db.freq_rank(f.term)) is not None]
-            r = min(ranks) if ranks else None
-        return r
+        return self.db.word_rank(w.seq, reading, self.db.mean)
 
-    def g(self, key: str) -> float:
-        r = self.global_rank(key)
+    def g(self, r: float | None) -> float:
         if r is None or r <= 0:
             return 0.0
         return max(0.0, 1.0 - math.log10(max(r, 1.0)) / math.log10(self.rank_floor))
@@ -50,8 +45,8 @@ class WordPriority:
         c = self.deck_counts.get(key, 0)
         return math.log1p(c) / math.log1p(self.max_count) if self.max_count > 0 else 0.0
 
-    def priority(self, key: str) -> float:
-        return self.w_global * self.g(key) + self.w_deck * self.d(key)
+    def priority(self, w: Word, reading: str = "") -> float:
+        return self.w_global * self.g(self.global_rank(w, reading)) + self.w_deck * self.d(w.key)
 
     def formula(self) -> str:
         if self.w_deck == 0:

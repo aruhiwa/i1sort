@@ -19,6 +19,8 @@ DEFAULTS: dict[str, Any] = {
     "frequency": {
         # Yomitan frequency dictionaries. Only rank-based ones (1 = most common) are
         # used; occurrence-based ones are skipped. `mode` overrides the declared mode.
+        # Their ranks are averaged by `mean`: "geometric" or "harmonic".
+        "mean": "geometric",
         "dictionaries": [
             {"path": "dict/frequency/jiten_freq_global.zip"},
             {"path": "dict/frequency/JPDB_v2.2_Frequency_Kana_2024-10-13.zip"},
@@ -59,7 +61,7 @@ DEFAULTS: dict[str, Any] = {
         "loanwords": True,
         "loanwords_wasei": True,  # also wasei words built from those languages (サラリーマン)
         "not_loanword_files": [],
-        # Words whose frequency rank (harmonic mean over [frequency] dictionaries) is <= this
+        # Words whose frequency rank ([frequency] mean over its dictionaries) is <= this
         # count as known. 0 = off.
         "auto_known_rank": 0,
         # derive.py: which relatives of a known word also count as known

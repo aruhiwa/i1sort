@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 import sqlite3
 import sys
@@ -26,9 +27,9 @@ from pathlib import Path
 from typing import Any, Iterable, Iterator
 
 from .config import Config
-from .textutil import reading_key
+from .textutil import kata_to_hira, reading_key
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 8
 
 POS_EXTRA = {"exp"}  # Yomitan files 'exp' under the 'expression' category; we treat it as POS.
 
@@ -361,7 +362,7 @@ def build(cfg: Config, db_path: Path, log=print) -> None:
         CREATE TABLE name(term TEXT, reading TEXT, rkey TEXT, seq INT, types TEXT);
         CREATE TABLE freq_dict(id INTEGER PRIMARY KEY, title TEXT, path TEXT, mode TEXT);
         CREATE TABLE freq(dict INT, term TEXT, reading TEXT, rank REAL, kana INT);
-        CREATE TABLE freq_hm(term TEXT, reading TEXT, rank REAL, ndicts INT);
+        CREATE TABLE freq_avg(term TEXT, reading TEXT, gm REAL, hm REAL, ndicts INT);
         CREATE TABLE freq_kana(term TEXT, reading TEXT, rank REAL);
         """
     )
@@ -505,23 +506,28 @@ def build(cfg: Config, db_path: Path, log=print) -> None:
         del first, kana_rows
         log(f"  frequency: {title}: {n} values ({time.time() - t0:.1f}s)")
     con.execute("INSERT INTO freq_kana SELECT term, reading, MIN(rank) FROM kana_raw GROUP BY term, reading")
-    # A value without a reading counts for the term's main reading only: the most frequent one
-    # in the dictionaries that give readings, else the term's only JMdict reading. Yomitan
-    # applies it to every reading, which would give rare readings (神【み】) the term's count.
-    best: dict[str, tuple[float, str]] = {}
-    for t, r, hm in con.execute("SELECT term, reading, COUNT(*) / SUM(1.0 / rank) FROM freq "
-                                "WHERE reading != '' GROUP BY term, reading"):
-        if t not in best or hm < best[t][0]:
-            best[t] = (hm, r)
+    # A value without a reading counts for the term's main reading only: the one the most
+    # dictionaries that give readings list, then the most frequent, else the term's only JMdict
+    # reading. Yomitan applies it to every reading, which would give rare readings (神【み】)
+    # the term's count. Fewest-ranks-wins would pick 外出【そとで】, which one list ranks with
+    # がいしゅつ's count, over がいしゅつ, which six do.
+    best: dict[str, tuple[int, float, str]] = {}
+    for t, r, n, hm in con.execute("SELECT term, reading, COUNT(*), COUNT(*) / SUM(1.0 / rank) FROM freq "
+                                   "WHERE reading != '' GROUP BY term, reading"):
+        if t not in best or (-n, hm) < best[t][:2]:
+            best[t] = (-n, hm, r)
     extra = []
     for i, t, v, k in term_only:
-        r = best[t][1] if t in best else (next(iter(jm_readings[t])) if len(jm_readings.get(t, ())) == 1 else None)
+        r = best[t][2] if t in best else (next(iter(jm_readings[t])) if len(jm_readings.get(t, ())) == 1 else None)
         if r is not None and (k == 0 or _pick_freq(t, r, None, v, uk_forms) is not None):
             extra.append((i, t, r, v, k))
     con.executemany("INSERT INTO freq VALUES (?,?,?,?,?)", extra)
     del term_only, extra, best
-    con.execute("INSERT INTO freq_hm SELECT term, reading, COUNT(*) / SUM(1.0 / rank), COUNT(*) "
-                "FROM freq GROUP BY term, reading")
+    # both means, so [frequency] mean can switch without a rebuild
+    con.create_function("ln", 1, math.log, deterministic=True)
+    con.create_function("exp", 1, math.exp, deterministic=True)
+    con.execute("INSERT INTO freq_avg SELECT term, reading, exp(AVG(ln(rank))), COUNT(*) / SUM(1.0 / rank), "
+                "COUNT(*) FROM freq GROUP BY term, reading")
 
     con.executescript(
         """
@@ -531,7 +537,7 @@ def build(cfg: Config, db_path: Path, log=print) -> None:
         CREATE INDEX name_term ON name(term);
         CREATE INDEX name_rkey ON name(rkey);
         CREATE INDEX freq_term ON freq(term, reading);
-        CREATE INDEX freq_hm_term ON freq_hm(term, reading);
+        CREATE INDEX freq_avg_term ON freq_avg(term, reading);
         CREATE INDEX freq_kana_term ON freq_kana(term, reading);
         """
     )
@@ -546,11 +552,19 @@ def build(cfg: Config, db_path: Path, log=print) -> None:
 # --------------------------------------------------------------------------- lookup
 
 
+# [frequency] mean → freq_avg column. Geometric: the typical rank, no dictionary dominates.
+# Harmonic: pulled toward the best rank (Yomitan's {frequency-harmonic-rank}).
+MEANS = {"geometric": "gm", "harmonic": "hm"}
+
+
 class DictDB:
     """Read-only lookups over the built SQLite file. All lookups are cached."""
 
-    def __init__(self, db_path: Path):
+    def __init__(self, db_path: Path, mean: str = "geometric"):
+        if mean not in MEANS:
+            raise ValueError(f"[frequency] mean must be one of {', '.join(MEANS)}, not {mean!r}")
         self.path = db_path
+        self.mean = mean  # for ranks a learner sees (order, frequency field, auto_known_rank)
         self.con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, check_same_thread=False)
         self.jmdict_title = self._meta("jmdict_title") or ""
 
@@ -610,10 +624,14 @@ class DictDB:
         ).fetchall()
         return tuple(NameRow(t, r, s, frozenset(ty.split())) for t, r, s, ty in rows)
 
-    # -- frequency (average rank = harmonic mean over rank-based dictionaries)
+    # -- frequency (average rank over rank-based dictionaries). The parser's rules compare
+    # harmonic ranks (their thresholds were tuned on it, and it ignores the huge ranks a
+    # dictionary gives a spelling it files under another lemma: かける in BCCWJ). Ranks a
+    # learner sees pass mean=db.mean, the [frequency] mean.
     @lru_cache(maxsize=200_000)
-    def freq_rank(self, term: str, reading: str = "") -> float | None:
-        r = self.con.execute("SELECT rank FROM freq_hm WHERE term=? AND reading=?", (term, reading)).fetchone()
+    def freq_rank(self, term: str, reading: str = "", mean: str = "harmonic") -> float | None:
+        r = self.con.execute(f"SELECT {MEANS[mean]} FROM freq_avg WHERE term=? AND reading=?",
+                             (term, reading)).fetchone()
         return r[0] if r else None
 
     @lru_cache(maxsize=200_000)
@@ -684,18 +702,56 @@ class DictDB:
         return best
 
     @lru_cache(maxsize=100_000)
-    def entry_rank(self, seq: int) -> float | None:
+    def entry_rank(self, seq: int, mean: str = "harmonic") -> float | None:
         """Best average rank over an entry's (spelling, reading) pairs."""
         best = None
         for f in self.forms_of_entry(seq):
-            r = self.freq_rank(f.term, f.reading)
+            r = self.freq_rank(f.term, f.reading, mean)
             if r is not None and (best is None or r < best):
                 best = r
         return best
 
+    @lru_cache(maxsize=200_000)
+    def _dict_ranks(self, term: str, reading: str) -> tuple[tuple[int, float], ...]:
+        return tuple(self.con.execute("SELECT dict, rank FROM freq WHERE term=? AND reading=?",
+                                      (term, reading)).fetchall())
+
+    @lru_cache(maxsize=100_000)
+    def word_rank(self, seq: int, reading: str = "", mean: str = "harmonic") -> float | None:
+        """The rank of an entry as one word: per dictionary, its best rank over the entry's
+        spellings read ``reading``, then the mean over dictionaries. Dictionaries split a
+        word's counts between spellings (引っかかる/引っ掛かる) and list rare spellings in
+        only one or two lists, so the best spelling's mean would favour a spelling ranked by
+        a single list (飛んだ for とんだ); this takes each list's view of the word. Falls back
+        to every reading, then to values given without one (モテる)."""
+        forms = self.forms_of_entry(seq)
+        rk = kata_to_hira(reading)
+        tiers = [
+            [(f.term, f.reading) for f in forms if rk and kata_to_hira(f.reading) == rk],
+            [(f.term, f.reading) for f in forms],
+            [(t, "") for t in dict.fromkeys(f.term for f in forms)],
+        ]
+        for pairs in tiers:
+            best: dict[int, float] = {}
+            for t, r in pairs:
+                for d, v in self._dict_ranks(t, r):
+                    if d not in best or v < best[d]:
+                        best[d] = v
+            if best:
+                return mean_rank(best.values(), mean)
+        return None
+
+
+def mean_rank(ranks: Iterable[float], mean: str) -> float:
+    rs = list(ranks)
+    if mean == "geometric":
+        return math.exp(sum(math.log(r) for r in rs) / len(rs))
+    return len(rs) / sum(1.0 / r for r in rs)
+
 
 def open_dictdb(cfg: Config, rebuild: bool = False, log=None) -> DictDB:
-    key = ("dictdb",)
+    mean = str(cfg["frequency"].get("mean", "geometric"))
+    key = ("dictdb", mean)
     if not rebuild and key in cfg._cache:
         return cfg._cache[key]
     db_path = cfg.data_dir / "dict.sqlite"
@@ -717,6 +773,6 @@ def open_dictdb(cfg: Config, rebuild: bool = False, log=None) -> DictDB:
         log = log or (lambda m: print(m, file=sys.stderr))
         log(f"Building dictionary data in {db_path} (one-time, ~1 min) ...")
         build(cfg, db_path, log=log)
-    db = DictDB(db_path)
+    db = DictDB(db_path, mean)
     cfg._cache[key] = db
     return db

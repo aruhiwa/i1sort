@@ -24,6 +24,7 @@ def _row(p: CardPlan) -> dict:
         "target": (p.target_word or _word(p.target)) if p.target else "",
         "target_reading": (p.target_reading or p.target.reading)
         if p.target and any("\u3400" <= c <= "\u9fff" for c in (p.target_word or _word(p.target))) else "",
+        "frequency": p.target_frequency if p.target else "",
         "priority": p.priority if p.decision in ("i1", "same-target", "not-ready") else "",
         "quality": p.quality if p.decision != "junk" else "",
         "unknown": " ".join(_word(w) for w in p.unknown),
@@ -113,7 +114,8 @@ def write_html(plans: list[DeckPlan], path: Path, known_counts: dict, title: str
     parts.append("<p>Junk by reason: " + ", ".join(f"{k} {v}" for k, v in junk.most_common()) + "</p>")
     if plans:
         parts.append(f"<p>Target order: <code>{html.escape(plans[0].priority.formula())}</code> "
-                     "(rank = average frequency rank of the word's JMdict entry; max deck count differs per deck).</p>")
+                     "(rank = the word's frequency rank, also in the frequency field: per [frequency] dictionary its best "
+                     "spelling with the reading shown, then the [frequency] mean; max deck count differs per deck).</p>")
     parts.append("<p class='small'>In sentences: <b class='t'>target</b>, <span class='u'>other unknown</span>, "
                  "<span class='f'>filtered (hover for reason)</span>, "
                  "<span class='dv'>known through a related word (hover)</span>.</p>")
@@ -141,7 +143,7 @@ def write_html(plans: list[DeckPlan], path: Path, known_counts: dict, title: str
                  + "".join(f"<option>{d}</option>" for d in DECISIONS) + "</select><select id='deck'><option value=''>all decks</option>"
                  + "".join(f"<option>{html.escape(d)}</option>" for d in decks)
                  + "</select><input id='q' placeholder='search'><span id='n' class='small'></span></div>")
-    cols = [("new", 1), ("old", 1), ("deck", 0), ("decision", 0), ("U", 1), ("target", 0), ("priority", 1),
+    cols = [("new", 1), ("old", 1), ("deck", 0), ("decision", 0), ("U", 1), ("target", 0), ("rank", 1), ("priority", 1),
             ("quality", 1), ("sentence", 0), ("unknown", 0), ("filtered / reason", 0)]
     parts.append("<table id='cards'><thead><tr>" + "".join(f"<th data-num='{n}'>{c}</th>" for c, n in cols) + "</tr></thead><tbody>")
     for dp in plans:
@@ -153,7 +155,7 @@ def write_html(plans: list[DeckPlan], path: Path, known_counts: dict, title: str
             parts.append(
                 f"<tr data-d='{p.decision}' data-k='{html.escape(p.deck)}'><td>{r['new_pos']}</td><td>{r['old_pos']}</td>"
                 f"<td class='small'>{html.escape(p.deck)}</td><td class='d-{p.decision}'>{p.decision}{' (susp.)' if p.suspended else ''}</td>"
-                f"<td>{r['U']}</td><td>{target}</td><td>{r['priority']}</td><td>{r['quality']}</td>"
+                f"<td>{r['U']}</td><td>{target}</td><td>{r['frequency']}</td><td>{r['priority']}</td><td>{r['quality']}</td>"
                 f"<td>{_sentence_html(p)}</td><td>{html.escape(r['unknown'])}</td>"
                 f"<td class='small'>{reason}{'<br>' if reason and filt else ''}{filt}</td></tr>")
     parts.append("</tbody></table>")

@@ -169,7 +169,7 @@ def test_frequency_overwrite_policy():
     assert frequency_change(fp("i1", "4000", prev="")) is _KEEP  # i1sort never gave the note a target
 
 
-def test_target_frequency_is_the_harmonic_rank():
+def test_target_frequency_is_the_mean_rank():
     from i1sort.config import load_config
 
     cfg = load_config(overrides={"sort": {"fields": {"M": {"sentence": "S", "audio": "", "frequency": "freq"}},
@@ -193,7 +193,7 @@ def test_target_frequency_is_the_harmonic_rank():
     p = dp.cards[0]
     assert p.frequency_field == "freq" and "freq" in p.fields
     assert p.target.headword == "極めて"
-    assert p.target_frequency == str(math.floor(parser.db.freq_rank("極めて", "きわめて")))
+    assert p.target_frequency == str(math.floor(parser.db.freq_rank("極めて", "きわめて", "geometric")))
 
 
 def test_kana_counts_only_for_words_usually_in_kana():
@@ -219,3 +219,53 @@ def test_real_frequency_ranks():
     assert db.freq_rank("揶揄う", "からかう") < 3000  # usually written からかう: the kana count is its own
     assert db.freq_rank("神", "み") > 100_000  # a value without a reading goes to 神【かみ】 only
     assert db.freq_rank("神", "かみ") < 1000
+
+
+def test_frequency_mean_is_configurable():
+    from i1sort.config import load_config
+    from i1sort.dictdb import DictDB, open_dictdb
+
+    cfg = load_config()
+    if not cfg.resolve(cfg["dictionaries"]["jmdict"]).exists():
+        pytest.skip("JMdict not available")
+    import math
+
+    db = open_dictdb(cfg)
+    ranks = [r for _t, r in db.freq_values("極めて", "きわめて")]
+    assert len(ranks) > 1
+    gm = math.exp(sum(math.log(r) for r in ranks) / len(ranks))
+    hm = len(ranks) / sum(1 / r for r in ranks)
+    assert db.mean == "geometric" and db.freq_rank("極めて", "きわめて", db.mean) == pytest.approx(gm)
+    assert db.freq_rank("極めて", "きわめて") == pytest.approx(hm)  # the parser's rules keep harmonic
+    assert open_dictdb(load_config(overrides={"frequency": {"mean": "harmonic"}})).mean == "harmonic"
+    with pytest.raises(ValueError):
+        DictDB(db.path, "arithmetic")
+
+
+def test_word_rank_takes_each_dictionarys_best_spelling():
+    """One rank per word: per dictionary the best of the entry's spellings read as shown, then
+    the mean. Not the best spelling's own mean, which favours a spelling one list ranks."""
+    from i1sort.config import load_config
+    from i1sort.dictdb import mean_rank, open_dictdb
+
+    cfg = load_config()
+    if not cfg.resolve(cfg["dictionaries"]["jmdict"]).exists():
+        pytest.skip("JMdict not available")
+    db = open_dictdb(cfg)
+    seq = next(f.seq for f in db.forms_by_term("引っ掛かる"))
+    best: dict[str, float] = {}
+    for f in db.forms_of_entry(seq):
+        for d, r in db.freq_values(f.term, f.reading):
+            best[d] = min(best.get(d, r), r)
+    want = mean_rank(best.values(), "geometric")
+    assert db.word_rank(seq, "ひっかかる", "geometric") == pytest.approx(want)
+    # 引っかかる alone is ranked by 3 lists, 引っ掛かる by 7 with counts split off: between them
+    assert db.freq_rank("引っかかる", "ひっかかる", "geometric") < want < db.freq_rank("引っ掛かる", "ひっかかる", "geometric")
+    # とんだ: 飛んだ (one list, 飛ぶ's past tense in its counts) does not set the rank
+    seq = next(f.seq for f in db.forms_by_term("とんだ"))
+    assert db.word_rank(seq, "とんだ", "geometric") > 2 * db.freq_rank("飛んだ", "とんだ", "geometric")
+    # 外出: only がいしゅつ, and YouTube's reading-less value goes to it, not to そとで
+    seq = next(f.seq for f in db.forms_by_term("外出"))
+    assert "Youtube" in {d for d, _ in db.freq_values("外出", "がいしゅつ")}
+    assert "Youtube" not in {d for d, _ in db.freq_values("外出", "そとで")}
+    assert db.word_rank(seq, "がいしゅつ", "geometric") == pytest.approx(db.freq_rank("外出", "がいしゅつ", "geometric"))

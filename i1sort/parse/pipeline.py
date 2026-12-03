@@ -27,7 +27,7 @@ from .compounds import CompoundJudge, Unit, resegment
 from .expressions import ExpressionMerger
 from .resolve import Resolver, fallback_key
 
-PARSER_VERSION = "0.4.33"  # 0.4.33: a ー that only stretches a known word stays (てよー); 0.4.31: はえー kept as a word, ほっとく; 0.4.30: frequency ranks without other words' kana counts; 0.4: word parts, colloquial ねー/すげー/おめえ, 金, 表, わし; 0.4.5: っ, 憎しみ, あたい, なされる; 0.3: X+さん kinship; 0.2: canonical keys
+PARSER_VERSION = "0.4.34"  # 0.4.34: rank-less values go to the reading most lists give (外出【がいしゅつ】); 0.4.33: a ー that only stretches a known word stays (てよー); 0.4.31: はえー kept as a word, ほっとく; 0.4.30: frequency ranks without other words' kana counts; 0.4: word parts, colloquial ねー/すげー/おめえ, 金, 表, わし; 0.4.5: っ, 憎しみ, あたい, なされる; 0.3: X+さん kinship; 0.2: canonical keys
 
 
 def make_backend(cfg: Config, db: DictDB | None = None) -> Backend:

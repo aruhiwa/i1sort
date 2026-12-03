@@ -198,7 +198,7 @@ class Coverage:
                 return why
         top = getattr(self.known, "auto_known_rank", 0)
         if top and word.seq is not None:
-            r = self.db.entry_rank(word.seq)
+            r = self.db.word_rank(word.seq, "", self.db.mean)
             if r is not None and r <= top:
                 return f"frequent (rank {r:.0f} <= {top:.0f})"
         if word.key.startswith("j") and word.seq is not None:
