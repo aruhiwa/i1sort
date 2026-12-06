@@ -5,7 +5,8 @@ learn, move the card to one of the decks in ``[mark_decks]`` (``known``, ``exact
 ``ignored``). Every run reads those decks and takes the word from each deck's field:
 ``known_field`` (default ``i1sort_target``, the dictionary form: the known list looks it up,
 so every conjugation counts), ``exact_field`` and ``ignored_field`` (default
-``i1sort_cloze_body``, the word as written in the sentence: these decks are for words i1sort
+``i1sort_cloze_body``, the word as written in the sentence, without the ending the body
+shows (待って → 待っ, cut at i1sort_segments): these decks are for words i1sort
 matched to the wrong dictionary entry, names and made-up words, so the dictionary form would
 be the wrong word). A reading written into the field (炙(あぶ)る) is dropped. The known deck
 adds the reading from ``i1sort_target_reading_only`` to a word with kanji, as a second column
@@ -149,6 +150,24 @@ def _word(value: str) -> str:
     return re.sub(r"\s+", "", _INLINE_READING.sub("", strip_field(value)))
 
 
+def word_of_body(body: str, segments: str) -> str:
+    """The word in a cloze body that carries its ending (待って → 待っ): the first unit of the
+    run of i1sort_segments units the body is made of. The body itself if it is no such run
+    (a word you typed)."""
+    from .apply import SEGMENT_SEP
+
+    segs = [s for s in _word(segments).split(SEGMENT_SEP) if s] if segments else []
+    for i in range(len(segs)):
+        run = ""
+        for j in range(i, len(segs)):
+            run += segs[j]
+            if run == body:
+                return segs[i]
+            if not body.startswith(run):
+                break
+    return body
+
+
 def read(cfg: Config, anki, log=print) -> list[MarkDeck]:
     """The configured mark decks with their cards and words (read-only)."""
     from .textutil import has_kanji, is_kana
@@ -180,6 +199,8 @@ def read(cfg: Config, anki, log=print) -> list[MarkDeck]:
                 if not w:
                     m.no_word.append(c["cardId"])
                     continue
+                if fld == "i1sort_cloze_body":  # the word without the ending the body shows
+                    w = word_of_body(w, f.get("i1sort_segments", {}).get("value", ""))
                 if fld == DEFAULT_FIELDS["known"] and kind == "known" and has_kanji(w):
                     rd = _word(f.get(READING_FIELD, {}).get("value", ""))
                     if rd and is_kana(rd):

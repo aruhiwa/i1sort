@@ -12,7 +12,8 @@ What is written, per deck, in this order:
               ``::junk::<reason>``; stale ``<prefix>::`` tags from earlier runs are removed
 5. fields     ``i1sort_target`` (+ ``_furigana``, ``_reading_only``), ``i1sort_unknown_count``,
               ``i1sort_score``, ``i1sort_segments``, ``i1sort_filtered`` and
-              ``i1sort_cloze_prefix`` / ``_body`` / ``_suffix`` (each + ``_furigana``), only on
+              ``i1sort_cloze_prefix`` / ``_body`` / ``_suffix`` (each + ``_furigana``; the body is
+              the target as written, with a verb's or adjective's ending: 待って), only on
               note types that already have them (fields are never created)
 
 Only new cards are touched. A note that also has a studied (or otherwise non-new) card is
@@ -128,6 +129,43 @@ def _cloze_span(p) -> tuple[int, int] | None:
     return None
 
 
+# What a verb or i-adjective target's cloze body takes after it: its auxiliaries (食べ|させ|
+# られ|なかっ|た, 見|ちゃっ|た), then a particle that ends the form (待っ|て, 読め|ば, 食べ|たり).
+# Not the copula or hearsay endings (帰りたい|です, 来る|らしい), and not a helper verb after
+# て (書いて|いる): those are words of their own.
+_INFLECTION_PARTICLES = {"て", "で", "ば", "たり", "だり", "ちゃ", "じゃ"}
+_NOT_INFLECTION = {"だ", "です", "らしい", "ようだ", "そうだ", "みたいだ", "べし"}
+
+
+def _inflects(w) -> bool:
+    morphs = getattr(w, "morphs", None)
+    pos = morphs[-1].pos if morphs else getattr(w, "pos", ())  # 気がする: ends in a verb
+    return bool(pos) and pos[0] in ("動詞", "形容詞")
+
+
+def _cloze_end(p, end: int) -> int:
+    """End of the target's conjugated form in the field, from the end of the word itself."""
+    from .furigana import surface_pattern
+
+    t, words = p.target, p.res.words
+    i = next((k for k, w in enumerate(words) if w is t), None)
+    if i is None or not _inflects(t):
+        return end
+    raw = p.res.text or ""
+    for w in words[i + 1:]:
+        aux = w.pos0 == "助動詞" and w.lemma not in _NOT_INFLECTION
+        particle = w.pos0 == "助詞" and w.surface in _INFLECTION_PARTICLES
+        if not (aux or particle):
+            break
+        m = surface_pattern(w.surface).match(raw, end)
+        if not m:
+            break  # written differently in the field (知らね～): keep what matched
+        end = m.end()
+        if particle:
+            break
+    return end
+
+
 def _cloze(p) -> tuple[str, str, str]:
     """The original sentence field cut around the target word, so prefix + body + suffix is
     exactly the field. Without a target (or if it cannot be found) everything is the prefix."""
@@ -135,7 +173,8 @@ def _cloze(p) -> tuple[str, str, str]:
     span = _cloze_span(p)
     if span is None:
         return raw, "", ""
-    return raw[:span[0]], raw[span[0]:span[1]], raw[span[1]:]
+    a, b = span[0], _cloze_end(p, span[1])
+    return raw[:a], raw[a:b], raw[b:]
 
 
 def field_values(p) -> dict[str, str]:
@@ -144,7 +183,8 @@ def field_values(p) -> dict[str, str]:
 
     raw = (p.res.text or "") if p.res is not None else ""
     span = _cloze_span(p) if p.res is not None else None
-    a, b = span or (len(raw), len(raw))
+    a, w_end = span or (len(raw), len(raw))
+    b = _cloze_end(p, w_end) if span else w_end
     t = p.target
     word = (getattr(p, "target_word", "") or t.headword or t.lemma) if t is not None else ""
     reading = (getattr(p, "target_reading", "") or getattr(t, "reading", "")) if t is not None else ""
@@ -152,6 +192,9 @@ def field_values(p) -> dict[str, str]:
     spans = fg.ruby_spans(raw, p.res.words, readings) if p.res is not None else []
     prefix, body, suffix = raw[:a], raw[a:b], raw[b:]
     body_reading = (reading if getattr(t, "surface", "") == word else readings.get(id(t))) if t is not None else None
+    word_part = raw[a:w_end]
+    body_furigana = ((furigana(word_part, body_reading) if word_part and body_reading else word_part)
+                     + fg.render(raw, spans, w_end, b))
     return {
         "i1sort_target": word,
         "i1sort_target_furigana": furigana(word, reading) if word else "",
@@ -163,7 +206,7 @@ def field_values(p) -> dict[str, str]:
         "i1sort_cloze_prefix": prefix,
         "i1sort_cloze_prefix_furigana": fg.render(raw, spans, 0, a),
         "i1sort_cloze_body": body,
-        "i1sort_cloze_body_furigana": furigana(body, body_reading) if body and body_reading else body,
+        "i1sort_cloze_body_furigana": body_furigana,
         "i1sort_cloze_suffix": suffix,
         "i1sort_cloze_suffix_furigana": fg.render(raw, spans, b),
     }

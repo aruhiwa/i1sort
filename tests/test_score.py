@@ -274,3 +274,27 @@ def test_sentence_furigana(env):
     f = field_values(p)
     assert strip(f["i1sort_cloze_prefix_furigana"] + f["i1sort_cloze_body_furigana"]
                  + f["i1sort_cloze_suffix_furigana"]) == "猫 日本語"  # the space survives
+
+
+def test_cloze_body_takes_the_conjugation(env):
+    """A verb's or adjective's cloze body runs through its auxiliaries and a closing て/ば, so a
+    template can bold 待って; the mark decks cut it back to the word with i1sort_segments."""
+    from i1sort.apply import field_values
+    from i1sort.mark import word_of_body
+
+    cfg, parser = env
+    ks = known_from(parser, BASE)
+    texts = {
+        "私は毎日学校で待ってよ": ("私は毎日学校で", "待って", "よ"),
+        "私は毎日学校で食べさせられなかった": ("私は毎日学校で", "食べさせられなかった", ""),
+        "私は毎日学校で寝ている": ("私は毎日学校で", "寝て", "いる"),
+        "私は毎日学校で寒かったです": ("私は毎日学校で", "寒かった", "です"),
+        "私は毎日学校で猫を見る": ("私は毎日学校で", "猫", "を見る"),
+    }
+    dp = Planner(cfg, parser, ks).plan_deck("D", *deck(list(texts)))
+    for text, want in texts.items():
+        f = field_values(by_text(dp)[text])
+        assert (f["i1sort_cloze_prefix"], f["i1sort_cloze_body"], f["i1sort_cloze_suffix"]) == want, text
+        assert word_of_body(f["i1sort_cloze_body"], f["i1sort_segments"]) == by_text(dp)[text].target.surface
+    f = field_values(by_text(dp)["私は毎日学校で食べさせられなかった"])
+    assert f["i1sort_cloze_body_furigana"] == "食[た]べさせられなかった"
